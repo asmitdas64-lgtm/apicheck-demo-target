@@ -1,0 +1,55 @@
+name: Security Scan & DevSecOps Portal Ingestion
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  security-scan:
+    name: Run SAST, SCA & Secret Scans
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python Environment
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: 1. Run Custom Secret & Entropy Scanner
+        run: |
+          echo "[+] Running Custom Secret Scanner..."
+          python scanner/scanner.py . custom_scan.json || true
+
+      - name: 2. Run Semgrep SAST Scan
+        run: |
+          echo "[+] Running Semgrep SAST..."
+          docker run --rm -v "${{ github.workspace }}:/src" returntocorp/semgrep semgrep scan --config auto --json -o semgrep.json || true
+
+      - name: 3. Run Trivy SCA Dependency Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          format: 'json'
+          output: 'trivy.json'
+          exit-code: '0'
+
+      - name: 4. Normalize Scan Findings & Ingest into DevSecOps Portal
+        env:
+          PORTAL_INGEST_URL: ${{ secrets.PORTAL_INGEST_URL }}
+          INGEST_SECRET: ${{ secrets.PORTAL_INGEST_SECRET }}
+        run: |
+          echo "[+] Normalizing scan outputs and posting payload..."
+          python .github/scripts/parse_and_send.py \
+            --semgrep semgrep.json \
+            --trivy trivy.json \
+            --custom custom_scan.json \
+            --repo ${{ github.event.repository.name }} \
+            --branch ${{ github.ref_name }} \
+            --url ${PORTAL_INGEST_URL:-"http://localhost:5001/api/v1/ingest"} \
+            --token ${INGEST_SECRET:-"github_actions_webhook_secret_9988"}
